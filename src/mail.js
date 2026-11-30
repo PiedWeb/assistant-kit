@@ -1107,8 +1107,12 @@ export class MailClient {
     return this.#saveDraft(id, await this.#replyInput(id, mailbox, uid, input, { draft: true }), 'reply-draft');
   }
 
-  /** Move an unchanged, recorded draft into a recoverable folder; never use COPY/EXPUNGE fallback. */
-  async archiveDraft(id = '', { messageId, fingerprint, destination, dryRun = false } = {}) {
+  /**
+   * Move an unchanged, recorded draft into a recoverable folder; never use
+   * COPY/EXPUNGE fallback. A message of the Drafts folder without \Draft (saved
+   * by a mail client) is refused unless `unflagged: true` names that choice.
+   */
+  async archiveDraft(id = '', { messageId, fingerprint, destination, dryRun = false, unflagged = false } = {}) {
     if (!dryRun) this.#assertWrites('imap');
     if (!/^<[^<>\s]+@[^<>\s]+>$/.test(messageId || '') || !/^[a-f0-9]{64}$/.test(fingerprint || '')) {
       throw new MailError('Message-ID et empreinte complète du brouillon requis.');
@@ -1124,14 +1128,25 @@ export class MailClient {
         if (!drafts || target === drafts || target.toUpperCase() === 'INBOX' || existing?.specialUse) {
           throw new MailError('Le dossier de récupération doit être distinct des dossiers spéciaux.');
         }
-        const find = async () => {
+        // \Draft is required only of the message about to be moved: a move
+        // keeps its flags, so the copy checked in the destination may lack it.
+        const find = async ({ moving = false } = {}) => {
           const uids = (await client.search({ header: { 'message-id': messageId } }, { uid: true })) || [];
           if (uids.length > 1) throw new MailError('Brouillon ambigu : plusieurs messages correspondent.');
           if (!uids.length) return null;
           const current = await this.#fetchParsed(client, uids[0]);
-          if (current.parsed.messageId !== messageId || current.fingerprint !== fingerprint
-              || !current.metadata.flags?.has?.('\\Draft') || current.metadata.flags.has('\\Deleted')) {
-            throw new MailError('Brouillon modifié ou identité non confirmée : conservé.', { code: 'DRAFT_CHANGED' });
+          const flags = current.metadata.flags;
+          if (current.parsed.messageId !== messageId || current.fingerprint !== fingerprint) {
+            throw new MailError('Brouillon modifié depuis sa lecture (Message-ID ou empreinte différents) : conservé.',
+              { code: 'DRAFT_CHANGED' });
+          }
+          if (flags?.has?.('\\Deleted')) {
+            throw new MailError('Brouillon marqué \\Deleted, en attente de suppression : conservé.', { code: 'DRAFT_DELETED' });
+          }
+          if (moving && unflagged !== true && !flags?.has?.('\\Draft')) {
+            throw new MailError('Message non marqué comme brouillon (drapeau \\Draft absent, enregistré par un client mail ?) : '
+              + 'conservé. Son contenu est inchangé ; unflagged: true l’archive depuis le dossier Brouillons.',
+            { code: 'DRAFT_NOT_FLAGGED' });
           }
           return uids[0];
         };
@@ -1142,7 +1157,7 @@ export class MailClient {
         const archived = existing ? await inFolder(target, find) : null;
         let moved = false;
         const source = await inFolder(drafts, async () => {
-          const uid = await find();
+          const uid = await find({ moving: true });
           if (!uid) return null;
           if (archived) throw new MailError('Brouillon présent dans les deux dossiers : conservé.');
           if (dryRun) return uid;

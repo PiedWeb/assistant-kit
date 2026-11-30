@@ -86,11 +86,48 @@ test('line ending normalization is harmless, but changed draft flags are preserv
   const saved = await h.save();
   h.rows[0].raw = Buffer.from(h.rows[0].raw.toString().replace(/\r\n/g, '\n'));
   h.rows[0].flags = [];
-  await assert.rejects(h.archive(saved), /modifié/);
+  await assert.rejects(h.archive(saved), error => error.code === 'DRAFT_NOT_FLAGGED' && !/modifié/.test(error.message));
   h.rows[0].flags = ['\\Draft', '\\Deleted'];
-  await assert.rejects(h.archive(saved), /modifié/);
+  await assert.rejects(h.archive(saved), error => error.code === 'DRAFT_DELETED');
+  assert.equal(h.calls.moves.length, 0);
   h.rows[0].flags = ['\\Draft', '\\Seen'];
   assert.equal((await h.archive(saved)).status, 'archived');
+});
+
+test('a draft saved by a mail client, without \\Draft, moves only when unflagged: true names that choice', async () => {
+  const h = harness();
+  const raw = Buffer.from(['From: agent@example.com', 'To: customer@example.org', 'Subject: Webmail draft',
+    'Message-ID: <webmail-1@example.com>', '', 'Written in a webmail.', ''].join('\r\n'));
+  h.rows.push({ uid: 7, mailbox: 'Drafts', raw, flags: ['\\Seen'] });
+  const read = await h.reader.parsedMessage('', 'Drafts', 7);
+  const options = { messageId: read.parsed.messageId, fingerprint: read.fingerprint, destination: 'Assistant-obsolete' };
+  const notFlagged = error => error.code === 'DRAFT_NOT_FLAGGED' && /non marqué comme brouillon/.test(error.message)
+    && /unflagged: true/.test(error.message) && !/modifié/.test(error.message);
+  await assert.rejects(h.reader.archiveDraft('', { ...options, dryRun: true }), notFlagged);
+  await assert.rejects(h.client.archiveDraft('', options), notFlagged);
+  await assert.rejects(h.client.archiveDraft('', { ...options, unflagged: 'true' }), notFlagged);
+  assert.deepEqual([h.calls.moves.length, h.calls.creates.length], [0, 0]);
+
+  // The option waives \Draft only: content, \Deleted and destination checks stay.
+  const unflagged = { ...options, unflagged: true };
+  await assert.rejects(h.client.archiveDraft('', { ...unflagged, destination: 'Sent' }), /dossiers spéciaux/);
+  await assert.rejects(h.client.archiveDraft('', { ...unflagged, fingerprint: 'f'.repeat(64) }), error => error.code === 'DRAFT_CHANGED');
+  h.rows[0].flags = ['\\Seen', '\\Deleted'];
+  await assert.rejects(h.client.archiveDraft('', unflagged), error => error.code === 'DRAFT_DELETED');
+  h.rows[0].flags = ['\\Seen'];
+  assert.equal(h.calls.moves.length, 0);
+
+  h.calls.locks.length = 0;
+  assert.equal((await h.reader.archiveDraft('', { ...unflagged, dryRun: true })).status, 'eligible');
+  assert.ok(h.calls.locks.every(lock => lock.readOnly));
+  assert.deepEqual([h.calls.moves.length, h.calls.creates.length], [0, 0]);
+  await assert.rejects(h.reader.archiveDraft('', unflagged), /Écriture IMAP refusée/);
+
+  // The archived copy keeps its flags, still without \Draft: the destination check accepts it.
+  assert.deepEqual(await h.client.archiveDraft('', unflagged), { status: 'archived', mailbox: 'Assistant-obsolete', recovered: false });
+  assert.deepEqual([h.calls.moves, h.rows[0].mailbox, h.rows[0].flags], [[7], 'Assistant-obsolete', ['\\Seen']]);
+  assert.equal((await h.client.archiveDraft('', unflagged)).recovered, true);
+  assert.equal(h.calls.moves.length, 1);
 });
 
 test('ambiguous identities, substring header matches and unsafe move fallbacks are refused', async () => {

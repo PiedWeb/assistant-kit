@@ -185,6 +185,14 @@ COPY suivi d'un EXPUNGE global. `dryRun: true` reste en lecture seule. La preuve
 qu'une réponse a été envoyée relève de l'application appelante. Un brouillon
 ancien sans empreinte doit être conservé.
 
+Chaque refus a son code : `DRAFT_CHANGED` quand le Message-ID ou l'empreinte
+diffèrent (contenu modifié), `DRAFT_DELETED` pour un message marqué `\Deleted`,
+`DRAFT_NOT_FLAGGED` pour un message du dossier Brouillons sans `\Draft`, comme
+un brouillon enregistré dans un webmail ou Thunderbird. Celui-ci s'archive
+avec `unflagged: true`, choix explicite qui lève cette seule condition : son
+empreinte vient de `parsedMessage()` et les autres garanties s'appliquent. Le
+contrôle de la copie archivée n'exige pas `\Draft`.
+
 Une réponse (`reply`, `replyDraft`) reste dans le fil du message cité : objet
 en « Re: », `In-Reply-To`, `References` et historique sous la signature.
 L'historique se présente comme dans Roundcube (« Le 2026-10-22 23:10, Alice a
