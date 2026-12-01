@@ -35,6 +35,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "entities": "^7.0.1",
     "htmlparser2": "^10.1.0",
     "imapflow": "^2.0.5",
     "lib0": "0.2.120",

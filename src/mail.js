@@ -19,6 +19,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { decodeHTMLStrict } from 'entities';
 
 export const MAX_ACCOUNTS = 20;
 export const MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
@@ -232,22 +233,6 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function decodeHtmlEntities(value) {
-  const codePoint = (match, raw, radix) => {
-    const number = parseInt(raw, radix);
-    return Number.isInteger(number) && number >= 0 && number <= 0x10ffff ? String.fromCodePoint(number) : match;
-  };
-  return String(value || '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (match, code) => codePoint(match, code, 10))
-    .replace(/&#x([0-9a-f]+);/gi, (match, code) => codePoint(match, code, 16));
-}
-
 /**
  * Remote HTML to text: line breaks, list items and block ends kept. Tags are
  * walked with indexOf, in linear time: a `<[^>]*>` expression rescans the rest
@@ -271,7 +256,7 @@ export function htmlToPlainText(value) {
     else if (tag?.[1] && /^(?:p|div|li|tr|h[1-6])$/.test(name)) text += '\n';
     index = close + 1;
   }
-  return decodeHtmlEntities(text + html.slice(index))
+  return decodeHTMLStrict(text + html.slice(index)).replaceAll('\u00a0', ' ')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
