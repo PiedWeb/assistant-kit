@@ -45,7 +45,9 @@ const DRAFTS_FOLDER = Object.freeze({
 // Where a quoted history starts in a draft: `quotedMessage` below, Thunderbird,
 // Roundcube and Apple Mail (`blockquote type="cite"`), Gmail, Outlook.
 const HISTORY_CLASS = 'mail-history';
-const HISTORY_HTML = /class=["']?(?:mail-history|moz-cite-prefix|gmail_quote)\b|<blockquote\b[^>]{0,200}\btype=["']?cite|id=["']?(?:divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)\b/i;
+const HISTORY_HTML = /class=(?:["']?(?:mail-history|moz-cite-prefix|gmail_quote)\b|(["'])v\d+mail-history\1)|<blockquote\b[^>]{0,200}\btype=["']?cite|id=["']?(?:divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)\b/i;
+// Roundcube prefixes classes and regenerates the text part, including links in the signature.
+const ROUNDCUBE_SIGNATURE_HTML = /<div\b[^<>]*\sclass=(["'])v\d+mail-signature\1/i;
 // In the text part: « Le …, X a écrit : » or « On …, X wrote: » above a `>` line,
 // or an « Original Message » separator. Tested line by line, in linear time.
 const QUOTE_HEADING_END = /(?:a écrit|wrote)[ \u00a0\u202f]?:$/;
@@ -53,12 +55,16 @@ const ORIGINAL_SEPARATOR = /^-{2,} ?(?:Original Message|Message d[’']origine|M
 
 /** Offset of the quoted history in a text part, or -1. */
 function textHistoryStart(plain) {
+  let heading = -1;
   for (let index = 0; index < plain.length;) {
     const end = plain.indexOf('\n', index);
     const stop = end < 0 ? plain.length : end;
     const line = plain.slice(index, Math.min(stop, index + 600)).trimEnd();
-    if (/^(?:Le|On) /.test(line) && QUOTE_HEADING_END.test(line.slice(-12)) && plain[stop + 1] === '>') return index;
+    if (heading >= 0 && line.startsWith('>')) return heading;
     if (ORIGINAL_SEPARATOR.test(line)) return index;
+    if (line || stop - index > 600) {
+      heading = /^(?:Le|On) /.test(line) && QUOTE_HEADING_END.test(line.slice(-12)) ? index : -1;
+    }
     index = stop + 1;
   }
   return -1;
@@ -530,18 +536,22 @@ function draftView(parsed, { signatureText = '', markText = '' } = {}) {
   const plain = String(parsed.text || '');
   const textStart = textHistoryStart(plain);
   const textQuote = textStart >= 0 ? plain.slice(textStart).trimEnd() : '';
-  const htmlStart = html ? html.search(HISTORY_HTML) : -1;
+  const marker = html.search(HISTORY_HTML);
+  const htmlStart = marker >= 0 ? html.lastIndexOf('<', marker) : -1;
   let quoted = null;
   if (htmlStart >= 0) {
-    // From the opening tag that carries the marker.
-    const tail = html.slice(html.lastIndexOf('<', htmlStart));
+    // A mail client can wrap the whole message in HTML and body tags.
+    const tail = html.slice(htmlStart).trimEnd()
+      .replace(/<\/html>$/i, '').trimEnd().replace(/<\/body>$/i, '').trimEnd();
     quoted = { html: tail, text: textQuote || htmlToPlainText(tail).trimEnd() };
   } else if (!html && textQuote) {
     quoted = { html: '', text: textQuote };
   }
+  const beforeHistory = htmlStart >= 0 ? html.slice(0, htmlStart) : '';
   let written = plain;
-  if (textStart >= 0) written = plain.slice(0, textStart);
-  else if (htmlStart >= 0) written = htmlToPlainText(html.slice(0, htmlStart));
+  if (ROUNDCUBE_SIGNATURE_HTML.test(beforeHistory)) written = htmlToPlainText(beforeHistory);
+  else if (textStart >= 0) written = plain.slice(0, textStart);
+  else if (htmlStart >= 0) written = htmlToPlainText(beforeHistory);
   else if (!plain && html) written = htmlToPlainText(html);
   const text = withoutSuffix(withoutSuffix(written.trimEnd(), markText), signatureText).trim();
   const addresses = (field) => parsedAddresses(parsed[field]).map((entry) => entry.address);
@@ -982,7 +992,7 @@ export class MailClient {
     return this.#withImap(account, async (client) => {
       const lock = await client.getMailboxLock(folder, { readOnly: true, acquireTimeout: this.timeout });
       try {
-        return { account: account.id, folder, ...await this.#fetchParsed(client, number) };
+        return { account: account.id, folder, specialUse: client.mailbox?.specialUse, ...await this.#fetchParsed(client, number) };
       } finally {
         lock.release();
       }
@@ -991,11 +1001,11 @@ export class MailClient {
 
   /**
    * Parsed message, never marked as seen. Its text is untrusted input. A draft
-   * (\Draft) also carries `draft`: the text to rewrite and its version.
+   * flag or the Drafts folder supplies `draft`: the text to rewrite and its version.
    */
   async message(id = '', mailbox = 'INBOX', uid) {
-    const { account, folder, metadata, parsed } = await this.parsedMessage(id, mailbox, uid);
-    const isDraft = Boolean(metadata.flags?.has?.('\\Draft'));
+    const { account, folder, specialUse, metadata, parsed } = await this.parsedMessage(id, mailbox, uid);
+    const isDraft = metadata.flags?.has?.('\\Draft') || specialUse === DRAFTS_FOLDER.specialUse;
     return {
       ...envelopeView(metadata),
       account,

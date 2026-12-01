@@ -120,7 +120,7 @@ function imapServer({ folders, inbox = [ORIGINAL, UNREAD], searchUids, overrides
       async list(query) { state.lists.push(query); return mailboxes; },
       async getMailboxLock(mailbox, options = {}) {
         state.locks.push({ mailbox, readOnly: options.readOnly === true });
-        client.mailbox = { path: mailbox, exists: inbox.length };
+        client.mailbox = { path: mailbox, exists: inbox.length, specialUse: mailboxes.find((entry) => entry.path === mailbox)?.specialUse };
         return { release() {} };
       },
       async search(query) {
@@ -826,6 +826,40 @@ test('a draft written in another mail client keeps its quoted history', async ()
   const saved = await read(updated.uid);
   assert.match(saved.html, /^<div>Brouillon repris\.<\/div><br><div class="mail-signature">[^]*<div class="moz-cite-prefix">[^]*<blockquote type="cite"><p>Devis joint/);
   assert.match(saved.text, /^Brouillon repris\.\n\nAgent\n\n✦\n\nLe 14\/10\/2026 à 10:00, Alice a écrit :\n> Devis joint\.$/);
+});
+
+test('a draft resaved by Roundcube without a draft flag keeps its quoted history and inline image', async () => {
+  const { client, imap } = draftSetup({ configuration: configuration({ signatureHtml: '<p><a href="https://example.com">Agent</a></p>' }) });
+  const nodemailer = await import('nodemailer');
+  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true });
+  const history = '<div class="v1mail-history"><p>Le 2026-10-14 10:00, Alice a écrit&nbsp;:</p>'
+    + '<blockquote style="border-left:2px solid #000"><p>Devis joint.</p><img src="cid:logo@example.com"></blockquote></div>';
+  const image = Buffer.from('89504e470d0a1a0a', 'hex');
+  const { message: raw } = await transport.sendMail({
+    from: 'agent@example.com', to: 'alice@example.com', cc: 'bob@example.com', subject: 'Re: Devis',
+    inReplyTo: '<devis@example.com>', references: ['<devis@example.com>'],
+    text: 'Réponse retouchée.\n\nÀ demain.\n\nAgent [1]\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.',
+    html: '<html><head><meta charset="utf-8"></head><body><div>Réponse retouchée.<br><br>À demain.</div>'
+      + '<div class="v1mail-signature"><p><a href="https://example.com">Agent</a></p></div><p>✦</p>'
+      + `${history}</body></html>`,
+    attachments: [{ filename: 'logo.png', content: image, cid: 'logo@example.com' }],
+  });
+  imap.appended.push({ mailbox: 'INBOX.Drafts', raw, flags: ['\\Seen'], uid: 50 });
+  const { draft } = await client.message('', 'INBOX.Drafts', 50);
+  assert.equal(draft?.text, 'Réponse retouchée.\n\nÀ demain.');
+  assert.equal(draft.historyFound, true);
+
+  const updated = await client.updateDraft('', 'INBOX.Drafts', 50, {
+    version: draft.version, text: draft.text.replace('À demain.', 'À vendredi.'),
+  });
+  assert.equal(updated.historyKept, true);
+  const saved = await simpleParser(imap.appended.at(-1).raw, { keepCidLinks: true });
+  assert.equal(saved.inReplyTo, '<devis@example.com>');
+  assert.equal(saved.cc.text, 'bob@example.com');
+  assert.ok(saved.html.endsWith(history), 'the HTML quote is preserved as a fragment');
+  assert.equal(saved.text, 'Réponse retouchée.\n\nÀ vendredi.\n\nAgent\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.');
+  assert.deepEqual(saved.attachments.map(({ cid, content }) => [cid, content]), [['logo@example.com', image]]);
+  assert.equal((await client.message('', 'INBOX.Drafts', updated.uid)).draft.version, updated.version);
 });
 
 test('an update costs no extra IMAP round trip: no LIST for a named draft, no SEARCH before the append', async () => {

@@ -218,22 +218,22 @@ EXPUNGE` ; sans `UIDPLUS`, elle n'est que marquée `\Deleted`, car un `EXPUNGE`
 emporterait d'autres messages. `to`, `cc`, `bcc` et `subject` remplacent leur
 valeur, `attachments` s'ajoutent, le reste vient du brouillon. `text` ou `html`
 remplacent la partie rédigée ; signature et marque sont recomposées, et
-l'historique cité d'une réponse est conservé. S'il est introuvable (brouillon
-retouché dans un client mail), rien ne change, sauf `wholeBody: true` qui
-remplace tout le corps. Une suppression qui échoue après l'ajout est rapportée
-dans `previous`, jamais levée.
+l'historique cité d'une réponse est conservé. Si le début de l'historique est
+introuvable, seul `wholeBody: true` autorise le remplacement intégral du corps.
+Une suppression qui échoue après l'ajout est rapportée dans `previous`.
 
 Une modification part toujours du brouillon tel qu'il est : `version` vient de
-sa création, de `message()` (champ `draft` d'un message `\Draft`) ou de la
-modification précédente. C'est l'empreinte de ce qu'un agent voit et réécrit
-(objet, destinataires, texte au-dessus de l'historique, sans signature ni
-marque) : un état lu ne la change pas, une retouche dans un client mail si.
+sa création, de `message()` (champ `draft` du dossier Brouillons ou d'un
+message marqué `\Draft`) ou de la modification précédente. Elle encode l'objet,
+les destinataires et le texte rédigé, hors signature, marque et historique.
+Une retouche dans un client mail change cette version. L'état lu est indépendant.
 Sans version (`DRAFT_VERSION_REQUIRED`) ou avec une version dépassée
 (`DRAFT_CHANGED`), rien n'est écrit et `error.details.current` donne le
 brouillon actuel et sa version : la modification se refait sur ce texte, jamais
 par-dessus celle de quelqu'un d'autre. L'historique cité se reconnaît dans le
 format de la librairie et dans ceux de Thunderbird, Roundcube, Apple Mail,
-Gmail et Outlook ; dans le texte, ligne à ligne, en temps linéaire.
+Gmail et Outlook. Les balises renommées par Roundcube à la sauvegarde font
+également partie des formats reconnus. Le texte est lu ligne par ligne.
 
 ## Cockpit
 
