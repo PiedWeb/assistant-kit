@@ -507,6 +507,18 @@ function withoutSuffix(value, suffix) {
   return value.slice(0, cut) + tail;
 }
 
+/** Remove the webmail's saved signature block, keeping any edits on either side. */
+function withoutRoundcubeSignature(html, start) {
+  const divs = /<\/?div\b[^<>]*>/gi;
+  divs.lastIndex = start;
+  let depth = 0;
+  for (const tag of html.matchAll(divs)) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (depth === 0) return html.slice(0, start) + html.slice(tag.index + tag[0].length);
+  }
+  return html;
+}
+
 /**
  * The version an agent must quote to change a draft: a hash of what it can see
  * and rewrite. A mail client that edits the draft changes it; a read state, a
@@ -548,8 +560,9 @@ function draftView(parsed, { signatureText = '', markText = '' } = {}) {
     quoted = { html: '', text: textQuote };
   }
   const beforeHistory = htmlStart >= 0 ? html.slice(0, htmlStart) : '';
+  const signatureStart = beforeHistory.search(ROUNDCUBE_SIGNATURE_HTML);
   let written = plain;
-  if (ROUNDCUBE_SIGNATURE_HTML.test(beforeHistory)) written = htmlToPlainText(beforeHistory);
+  if (signatureStart >= 0) written = htmlToPlainText(withoutRoundcubeSignature(beforeHistory, signatureStart));
   else if (textStart >= 0) written = plain.slice(0, textStart);
   else if (htmlStart >= 0) written = htmlToPlainText(beforeHistory);
   else if (!plain && html) written = htmlToPlainText(html);

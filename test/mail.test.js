@@ -838,15 +838,16 @@ test('a draft resaved by Roundcube without a draft flag keeps its quoted history
   const { message: raw } = await transport.sendMail({
     from: 'agent@example.com', to: 'alice@example.com', cc: 'bob@example.com', subject: 'Re: Devis',
     inReplyTo: '<devis@example.com>', references: ['<devis@example.com>'],
-    text: 'Réponse retouchée.\n\nÀ demain.\n\nAgent [1]\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.',
+    text: 'Réponse retouchée.\n\nÀ demain.\n\nAncienne signature [1]\n\nP.-S. Le fichier est joint.\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.',
     html: '<html><head><meta charset="utf-8"></head><body><div>Réponse retouchée.<br><br>À demain.</div>'
-      + '<div class="v1mail-signature"><p><a href="https://example.com">Agent</a></p></div><p>✦</p>'
+      + '<div class="v1mail-signature"><div><a href="https://example.com">Ancienne signature</a></div></div>'
+      + '<p>P.-S. Le fichier est joint.</p><p>✦</p>'
       + `${history}</body></html>`,
     attachments: [{ filename: 'logo.png', content: image, cid: 'logo@example.com' }],
   });
   imap.appended.push({ mailbox: 'INBOX.Drafts', raw, flags: ['\\Seen'], uid: 50 });
   const { draft } = await client.message('', 'INBOX.Drafts', 50);
-  assert.equal(draft?.text, 'Réponse retouchée.\n\nÀ demain.');
+  assert.equal(draft?.text, 'Réponse retouchée.\n\nÀ demain.\nP.-S. Le fichier est joint.');
   assert.equal(draft.historyFound, true);
 
   const updated = await client.updateDraft('', 'INBOX.Drafts', 50, {
@@ -857,7 +858,7 @@ test('a draft resaved by Roundcube without a draft flag keeps its quoted history
   assert.equal(saved.inReplyTo, '<devis@example.com>');
   assert.equal(saved.cc.text, 'bob@example.com');
   assert.ok(saved.html.endsWith(history), 'the HTML quote is preserved as a fragment');
-  assert.equal(saved.text, 'Réponse retouchée.\n\nÀ vendredi.\n\nAgent\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.');
+  assert.equal(saved.text, 'Réponse retouchée.\n\nÀ vendredi.\nP.-S. Le fichier est joint.\n\nAgent\n\n✦\n\nLe 2026-10-14 10:00, Alice a écrit :\n\n> Devis joint.');
   assert.deepEqual(saved.attachments.map(({ cid, content }) => [cid, content]), [['logo@example.com', image]]);
   assert.equal((await client.message('', 'INBOX.Drafts', updated.uid)).draft.version, updated.version);
 });
