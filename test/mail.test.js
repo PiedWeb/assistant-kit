@@ -511,6 +511,8 @@ test('a reply keeps the thread and quotes the original in French, below signatur
   assert.equal(saved.subject, 'Re: Crédit photo');
   assert.equal(saved.inReplyTo, '<original@example.com>');
   assert.equal(saved.references, '<original@example.com>');
+  assert.deepEqual(saved.to.value, [{ name: 'Alice', address: 'alice@example.com' }]);
+  assert.deepEqual(draft.to, ['alice@example.com']);
 
   // A message without HTML, or whose HTML keeps no text, is quoted from its text part.
   for (const html of [false, '<img src="https://example.com/a.png"><style>p{}</style>']) {
@@ -529,6 +531,38 @@ test('a reply keeps the thread and quotes the original in French, below signatur
   });
   await assert.rejects(orphan.client.replyDraft('', 'INBOX', 8, { text: 'Oui' }), /pas de Message-ID utilisable/);
   assert.equal(orphan.imap.appended.length, 0);
+});
+
+test('reply drafts match display names to validated addresses, never to a different recipient', async () => {
+  const replyTo = { value: [
+    { name: 'Dupré, Léa', address: 'Lea@example.org' },
+    { address: 'ALICE@example.com' },
+    { address: 'team@example.org' },
+  ] };
+  const { client, imap } = setup({ allowWrites: true, parsed: { replyTo } });
+  const draft = await client.replyDraft('', 'INBOX', 8, { text: 'Merci.' });
+  const saved = await simpleParser(imap.appended[0].raw);
+  assert.deepEqual(saved.to.value, [
+    { name: 'Dupré, Léa', address: 'lea@example.org' },
+    { name: 'Alice', address: 'alice@example.com' },
+    { name: '', address: 'team@example.org' },
+  ]);
+  assert.deepEqual(draft.to, ['lea@example.org', 'alice@example.com', 'team@example.org']);
+
+  await client.replyDraft('', 'INBOX', 8, { to: ['other@example.org', 'LEA@example.org'], text: 'Merci.' });
+  assert.deepEqual((await simpleParser(imap.appended[1].raw)).to.value, [
+    { name: '', address: 'other@example.org' },
+    { name: 'Dupré, Léa', address: 'lea@example.org' },
+  ]);
+});
+
+test('a malformed sender name cannot add headers or recipients to a reply draft', async () => {
+  const from = { value: [{ name: 'Alice\r\nBcc: other@example.org', address: 'alice@example.com' }] };
+  const { client, imap } = setup({ allowWrites: true, parsed: { from } });
+  await client.replyDraft('', 'INBOX', 8, { text: 'Merci.' });
+  const saved = await simpleParser(imap.appended[0].raw);
+  assert.deepEqual(saved.to.value, [{ address: 'alice@example.com', name: '' }]);
+  assert.equal(saved.bcc, undefined);
 });
 
 test('a reply draft without recipients answers like a mail client; a sent reply names its own', async () => {
@@ -618,7 +652,7 @@ test('a draft update rewrites the written part, keeps signature, mark and histor
   const draft = await read(101);
   assert.equal(draft.subject, 'Re: Crédit photo');
   assert.equal(draft.inReplyTo, '<original@example.com>');
-  assert.equal(draft.to.text, 'alice@example.com');
+  assert.deepEqual(draft.to.value, [{ name: 'Alice', address: 'alice@example.com' }]);
   assert.equal(draft.cc.text, 'copie@example.org');
   assert.match(draft.text, /^Version \*\*finale\*\*\.\n\nAgent\n\n✦\n\nLe 2026-09-17 23:35, Alice a écrit\u00a0:\n> Premier message\n> Suite/);
   assert.doesNotMatch(draft.text, /Premier jet/);

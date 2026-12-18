@@ -207,7 +207,9 @@ avec l'historique. Un message sans HTML est cité depuis sa version texte. Un
 brouillon de réponse sans `to` (ou avec une liste vide) s'adresse comme le
 bouton « Répondre » d'un client mail : au `Reply-To` du message, sinon à son
 expéditeur, et à ses destinataires si la boîte l'a elle-même envoyé ; jamais à
-la boîte. Le résultat d'un brouillon donne ses destinataires (`to`). Une
+la boîte. Dans le champ « À » du brouillon, chaque adresse conserve le nom
+associé dans `Reply-To` ou, à défaut, dans `From`. Le résultat de la méthode
+garde les adresses seules dans `to` pour le suivi des destinataires. Une
 réponse envoyée, elle, exige `to` : un `Reply-To` venu d'un message non fiable
 ne choisit pas seul le destinataire d'un envoi que personne n'a relu.
 

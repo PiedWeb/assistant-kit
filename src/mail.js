@@ -670,12 +670,20 @@ async function loadNodemailer() {
   return module.createTransport ? module : module.default;
 }
 
+// Only decorate validated addresses at MIME composition time. Draft versions,
+// return values and recipient checks continue to use bare addresses.
+function namedRecipients(addresses, headers) {
+  const contacts = headers.flatMap(parsedAddresses)
+    .filter(({ name }) => name.trim() && !/[\0-\x1f\x7f]/.test(name));
+  return addresses.map((address) => contacts.find((person) => person.address === address) ?? address);
+}
+
 // The exact MIME bytes appended to Drafts or Sent. A stream transport keeps
 // the Bcc header, so a draft finished later in a mail client still has it.
-async function buildRawMessage(message) {
+async function buildRawMessage(message, toHeaders) {
   const transport = (await loadNodemailer()).createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
   try {
-    const result = await transport.sendMail(message);
+    const result = await transport.sendMail(toHeaders ? { ...message, to: namedRecipients(message.to, toHeaders) } : message);
     return Buffer.isBuffer(result.message) ? result.message : Buffer.from(result.message || '');
   } finally {
     try { transport.close(); } catch {}
@@ -1103,7 +1111,8 @@ export class MailClient {
   /** Send a reply in the thread of `uid`, quoting it below the signature. `to` is required. */
   async reply(id = '', mailbox = 'INBOX', uid, input = {}) {
     this.#assertWrites('smtp');
-    return this.#send(id, await this.#replyInput(id, mailbox, uid, input), 'reply');
+    const { reply } = await this.#replyInput(id, mailbox, uid, input);
+    return this.#send(id, reply, 'reply');
   }
 
   /**
@@ -1112,7 +1121,8 @@ export class MailClient {
    */
   async replyDraft(id = '', mailbox = 'INBOX', uid, input = {}) {
     this.#assertWrites('imap');
-    return this.#saveDraft(id, await this.#replyInput(id, mailbox, uid, input, { draft: true }), 'reply-draft');
+    const { reply, parsed } = await this.#replyInput(id, mailbox, uid, input, { draft: true });
+    return this.#saveDraft(id, reply, 'reply-draft', [parsed.replyTo, parsed.from]);
   }
 
   /**
@@ -1245,7 +1255,7 @@ export class MailClient {
           }
           const revision = this.#revisedDraft(account, parsed, view, update);
           message = revision.message;
-          const raw = await buildRawMessage(message);
+          const raw = await buildRawMessage(message, [parsed.to]);
           appending = true;
           // A new Message-ID: no need to look for it before the append.
           const saved = await this.#appendInLock(client, folder, DRAFTS_FOLDER, raw, message, { fresh: true });
@@ -1569,13 +1579,13 @@ export class MailClient {
     };
   }
 
-  async #saveDraft(id, input, operation) {
+  async #saveDraft(id, input, operation, toHeaders) {
     const account = await this.#resolve(id);
     const message = this.#compose(account, input, { draft: true });
     const audit = (outcome) => this.#record(account, operation, message, outcome);
     let raw;
     try {
-      raw = await buildRawMessage(message);
+      raw = await buildRawMessage(message, toHeaders);
     } catch (error) {
       await audit('failed-before-imap');
       throw failure(error, [account]);
@@ -1613,7 +1623,7 @@ export class MailClient {
     const messageId = String(parsed.messageId || envelope.messageId || '').trim();
     if (!messageId) throw new MailError('Ce message ne possède pas de Message-ID utilisable pour une réponse.');
     const { address } = await this.#resolve(id);
-    return {
+    const reply = {
       ...input,
       to: named ? input.to : replyRecipients(parsed, address),
       subject: replySubject(envelope.subject),
@@ -1621,5 +1631,6 @@ export class MailClient {
       references: [...referenceList(parsed.references), messageId].slice(-100),
       quote: await quotedMessage(metadata, parsed, address.split('@').pop()),
     };
+    return { reply, parsed };
   }
 }
