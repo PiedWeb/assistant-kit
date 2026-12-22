@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAuditLog } from '../src/audit.js';
-import { CadrankError, NETLINK_FILTER, flattenCrawls, toFloat } from '../src/cadrank.js';
+import { CadrankError, LOG_BOTS, NETLINK_FILTER, flattenCrawls, toFloat } from '../src/cadrank.js';
 import { CadrankClient, encodeKeyword, parseCsv } from '../src/cadrank.js';
 import { parseArguments, positiveInteger } from '../src/cli.js';
 
@@ -118,6 +118,36 @@ test('targets names the project Cadrank requires: the one tracking the host, or 
   await client.targets('https://shared.test/page', { projectId: 'p3' });
   assert.ok(calls.at(-1).url.endsWith('?projectId=p3'));
   await assert.rejects(client.targets('https://unknown.test/'), /Aucun projet ne suit « unknown\.test »/);
+});
+
+test('Cadrank server logs: one source per host, every page read with the bearer key alone', async () => {
+  const row = (rawUrl) => ({ day: '2026-12-01', bot: 22, rawUrl, hits: 1, c2: 1, c3: 0, c4: 0, c5: 0 });
+  let total = 2;
+  const pages = [[row('https://a.test/')], [row('https://a.test/x')]];
+  const { client, calls } = cadrank({
+    'GET /_api/log/sources': () => Response.json({ projects: [
+      { id: 'p1', name: 'Un', sources: [{ host: 'a.test', enabled: true, lastSyncAt: '2026-12-22 06:02' }] },
+      { id: 'p2', name: 'Tous', sources: [{ host: 'a.test', enabled: true }, { host: 'b.test', enabled: false }] },
+    ] }),
+    'GET /api/v1/projects/p1/hosts/a.test/logs/daily': () => {
+      const page = Number(new URL(calls.at(-1).url).searchParams.get('page'));
+      return Response.json({ daily: { rows: pages[page - 1], total, pages: 2 } });
+    },
+  });
+
+  assert.deepEqual(await client.logSources(), [
+    { host: 'a.test', projectId: 'p1', projectName: 'Un', enabled: true, lastSyncAt: '2026-12-22 06:02' },
+    { host: 'b.test', projectId: 'p2', projectName: 'Tous', enabled: false, lastSyncAt: null },
+  ]);
+  const options = { projectId: 'p1', from: '2026-12-01', to: '2026-12-21', bot: LOG_BOTS['ChatGPT-User'], type: 'page' };
+  assert.deepEqual((await client.logDaily('a.test', options)).map((line) => line.rawUrl), ['https://a.test/', 'https://a.test/x']);
+  assert.ok(calls.at(-1).url.endsWith('/logs/daily?from=2026-12-01&to=2026-12-21&bot=22&type=page&page=2&perPage=1000'));
+  assert.equal(calls.at(-1).headers.get('Authorization'), 'Bearer key');
+  assert.equal(calls.at(-1).headers.get('X-AUTH-TOKEN'), null);
+
+  total = 3;
+  await assert.rejects(client.logDaily('a.test', options), /2 lignes lues sur 3/);
+  await assert.rejects(client.logDaily('a.test'), /attend projectId/);
 });
 
 test('Cadrank errors name the instance and the cause; filters reach the path', async () => {

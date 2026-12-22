@@ -16,6 +16,17 @@ export const WRITABLE = Object.freeze([
   /^crawler\/[A-Za-z0-9_-]+\/extract$/, // launchCrawl(): re-run an existing crawl
 ]);
 
+/** Server-log bots of Cadrank by label: the integer its log routes expect (`BotType`). */
+export const LOG_BOTS = Object.freeze({
+  Googlebot: 1, 'Googlebot-Image': 2, 'Google (other)': 3, Bingbot: 10,
+  GPTBot: 20, 'OAI-SearchBot': 21, 'ChatGPT-User': 22, 'OAI-AdsBot': 23,
+  ClaudeBot: 30, 'Claude-User': 31, 'Claude Code': 32,
+  PerplexityBot: 40, 'Perplexity-User': 41, 'MistralAI-User': 45,
+  Applebot: 50, YandexBot: 60, DuckDuckBot: 70, Qwantbot: 80,
+  AhrefsBot: 90, SemrushBot: 91, MJ12bot: 92,
+  FacebookBot: 100, Bytespider: 110, CCBot: 120, 'MCP (POST /mcp)': 130,
+});
+
 export class CadrankError extends Error {
   constructor(message, { status = null, instance = null, cause } = {}) {
     super(message, cause ? { cause } : undefined);
@@ -210,6 +221,55 @@ export class CadrankClient {
   }
 
   /**
+   * Hosts whose server logs Cadrank reads, one row per host (the first project
+   * that shows it): `host`, `projectId`, `projectName`, `enabled`, `lastSyncAt` (UTC).
+   */
+  async logSources() {
+    const { projects = [] } = await this.getJson('log/sources');
+    const hosts = new Map();
+    for (const project of projects) {
+      for (const source of project.sources || []) {
+        if (hosts.has(source.host)) continue;
+        hosts.set(source.host, {
+          host: source.host,
+          projectId: String(project.id),
+          projectName: String(project.name || ''),
+          enabled: source.enabled === true,
+          lastSyncAt: source.lastSyncAt || null,
+        });
+      }
+    }
+    return [...hosts.values()];
+  }
+
+  /**
+   * Bot hits of a host, one row per UTC day, bot and URL: `day`, `bot` (integer,
+   * see `LOG_BOTS`), `rawUrl`, `hits` and its status split `c2` to `c5`. Bounds are
+   * inclusive; `type` is `page`, `image`, `css`, `js` or `other`. Every page of the
+   * listing is read, and a listing that ends early throws rather than undercount.
+   */
+  async logDaily(host, { projectId, from, to, bot, type, url } = {}) {
+    if (!projectId || !from || !to) {
+      throw new CadrankError('logDaily() attend projectId, from et to : logSources() donne le projet de chaque hôte.',
+        { instance: this.instance });
+    }
+    const filters = Object.entries({ from, to, bot, type, url }).filter(([, value]) => value !== undefined && value !== null && value !== '');
+    const base = `api/v1/projects/${encodeURIComponent(projectId)}/hosts/${encodeURIComponent(host)}/logs/daily`;
+    const rows = [];
+    for (let page = 1; ; page += 1) {
+      const { daily } = await this.getProduct(`${base}?${new URLSearchParams([...filters, ['page', page], ['perPage', 1000]])}`);
+      rows.push(...daily.rows);
+      if (page >= daily.pages) {
+        if (rows.length !== daily.total) {
+          throw new CadrankError(`Journaux de ${host} incomplets : ${rows.length} lignes lues sur ${daily.total}. Relancer.`,
+            { instance: this.instance });
+        }
+        return rows;
+      }
+    }
+  }
+
+  /**
    * Launch or resume an existing crawl (`POST crawler/{id}/extract`). Cadrank
    * answers 202 at once: the crawl is started, not finished. `force` clones the
    * crawl under a new hashId (read the one returned), `reset` empties it.
@@ -239,6 +299,18 @@ export class CadrankClient {
     } catch {
       throw new CadrankError(`Réponse Cadrank ${this.instance} non JSON pour ${apiPath}.`, { instance: this.instance });
     }
+  }
+
+  /** GET on the versioned product API (`/api/v1`), which takes the same key as a bearer token, alone. */
+  async getProduct(apiPath) {
+    const response = await this.call('GET', apiPath, {
+      headers: { Authorization: `Bearer ${await this.key()}` },
+      accept: 'application/json',
+    }, '/');
+    if (!response.ok) {
+      throw this.httpError(apiPath, response);
+    }
+    return JSON.parse(response.text);
   }
 
   async getCsv(apiPath) {
@@ -286,9 +358,9 @@ export class CadrankClient {
     return response.text;
   }
 
-  async call(method, apiPath, options) {
+  async call(method, apiPath, options, prefix = '/_api/') {
     try {
-      return await this.http.exchange(method, `/_api/${apiPath}`, { ...options, auth: false, timeoutMs: this.timeoutMs });
+      return await this.http.exchange(method, `${prefix}${apiPath}`, { ...options, auth: false, timeoutMs: this.timeoutMs });
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new CadrankError(`Cadrank ${this.instance} injoignable (${error.message}).`,
