@@ -14,6 +14,8 @@ export const NETLINK_FILTER = "(where:(ns.keyword:(o:'!!=',v:%22%22)))";
  */
 export const WRITABLE = Object.freeze([
   /^crawler\/[A-Za-z0-9_-]+\/extract$/, // launchCrawl(): re-run an existing crawl
+  /^crawler$/, // createCrawl(): a host no project crawls yet
+  /^project\/[A-Za-z0-9-]+\/watchedLinks$/, // watchLinks(): append-only
 ]);
 
 /** Server-log bots of Cadrank by label: the integer its log routes expect (`BotType`). */
@@ -50,9 +52,9 @@ export class CadrankProcessing extends CadrankError {
  * picks a default base URL; `baseUrl` overrides it. Each instance has its own
  * key: they are not interchangeable.
  *
- * Reads go through `HttpClient` retries. The single write, `launchCrawl()`,
- * needs `allowWrites: true`, is never retried and is passed to the optional
- * `audit` hook (a function or `{ record }`, see `createAuditLog`), which never
+ * Reads go through `HttpClient` retries. The writes (`launchCrawl()`,
+ * `createCrawl()`, `watchLinks()`) need `allowWrites: true`, are never retried
+ * and are passed to the optional `audit` hook (a function or `{ record }`, see `createAuditLog`), which never
  * receives the key.
  */
 export class CadrankClient {
@@ -292,6 +294,81 @@ export class CadrankClient {
     }
   }
 
+  /**
+   * Create a crawl and queue its first run. Refuses a host the instance already
+   * crawls: a second crawl would split its history. `schedule` is a cron expression.
+   */
+  async createCrawl({ projectId, startUrl, name, maxItems = 150, maxDepth = 3, schedule } = {}) {
+    this.assertWritable();
+    if (!projectId || !/^https?:\/\//i.test(String(startUrl ?? ''))) {
+      throw new CadrankError('createCrawl() attend projectId et une startUrl en http(s).', { instance: this.instance });
+    }
+    const [existing] = (await this.projects({ refresh: true }), await this.crawlsFor(startUrl));
+    if (existing) {
+      throw new CadrankError(`« ${existing.host} » est déjà crawlé sur l’instance ${this.instance} (${existing.crawlId}, `
+        + `projet ${existing.projectName}) : le relancer avec launchCrawl().`, { instance: this.instance });
+    }
+    const form = { projectId, startUrl, name: name || hostname(startUrl), maxItems, maxDepth, onlySameHost: 1 };
+    if (schedule) form.scheduleExpression = schedule;
+    const created = JSON.parse(await this.post('crawler', form));
+    this.refresh();
+    return created;
+  }
+
+  /** Latest execution of every crawl of a project, with its state and schedule. */
+  async projectCrawls(projectId) {
+    return this.getItems(`api/v1/crawls?projectId=${encodeURIComponent(projectId)}`, 100);
+  }
+
+  /**
+   * Links that the pages of a crawl send to URLs containing `contains`, read page
+   * by page: `linkTo` ignores the pages a crawl discovers. `pages` counts the pages
+   * really read; 0 means the site refused the crawler, not that it has no link.
+   */
+  async outgoingLinks(crawlId, { contains, concurrency = 5 } = {}) {
+    const wanted = String(contains ?? '').trim();
+    if (!crawlId || !wanted) {
+      throw new CadrankError('outgoingLinks() attend un crawlId et contains, le texte cherché dans l’URL cible.', { instance: this.instance });
+    }
+    const base = `api/v1/crawls/${encodeURIComponent(crawlId)}/urls`;
+    const pages = (await this.getItems(base, 100)).filter((page) => page.statusCode === 200);
+    const queue = pages.filter((page) => page.externalLinks > 0);
+    const links = [];
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      for (let page = queue.shift(); page; page = queue.shift()) {
+        for (const link of await this.getItems(`${base}/${page.id}/outgoing-links?url=${encodeURIComponent(wanted)}`, 100)) {
+          if (!link.internal) links.push({ from: page.url, to: link.url, anchor: link.anchor, follow: link.follow });
+        }
+      }
+    }));
+    links.sort((a, b) => `${a.from} ${a.to}`.localeCompare(`${b.from} ${b.to}`));
+    return { pages: pages.length, links };
+  }
+
+  /** Backlinks a project watches, with their state (`isActive` is null until the first check). */
+  async watchedLinks(projectId) {
+    return (await this.getJson(`project/${encodeURIComponent(projectId)}/watchedLinks`)).links;
+  }
+
+  /** Watch backlinks (`{ from, to, note?, price? }`). Append-only: the others stay, a known pair is not duplicated. */
+  async watchLinks(projectId, links) {
+    this.assertWritable();
+    if (!projectId || !Array.isArray(links) || !links.length || links.some((link) => !link?.from || !link?.to)) {
+      throw new CadrankError('watchLinks() attend un projectId et des liens { from, to }.', { instance: this.instance });
+    }
+    return JSON.parse(await this.post(`project/${encodeURIComponent(projectId)}/watchedLinks`, { links }, { json: true }));
+  }
+
+  /** Every item of a paginated `/api/v1` listing. */
+  async getItems(apiPath, limit) {
+    const items = [];
+    for (;;) {
+      const page = await this.getProduct(`${apiPath}${apiPath.includes('?') ? '&' : '?'}limit=${limit}&offset=${items.length}`);
+      items.push(...page.items);
+      if (!page.hasMore || !page.items.length) return items;
+    }
+  }
+
   async getJson(apiPath) {
     const source = await this.get(apiPath);
     try {
@@ -330,20 +407,21 @@ export class CadrankClient {
     return response.text;
   }
 
-  /** Form POST on an allow-listed path: never retried, always audited. */
-  async post(apiPath, form = {}) {
+  /** POST on an allow-listed path, as a form or as JSON: never retried, always audited. */
+  async post(apiPath, form = {}, { json = false } = {}) {
     this.assertWritable();
     const clean = String(apiPath).replace(/^\/+/, '');
     if (!WRITABLE.some((allowed) => allowed.test(clean))) {
       throw new CadrankError(`POST ${clean} refusé : les écritures Cadrank de ce client sont une liste fermée (WRITABLE), `
         + 'pas une capacité générale de la clé. Le faire dans l’interface Cadrank.', { instance: this.instance });
     }
-    const params = Object.fromEntries(Object.entries(form).map(([name, value]) => [name, String(value)]));
+    // The journal keeps the size of a list, not its content.
+    const params = Object.fromEntries(Object.entries(form).map(([name, value]) => [name, Array.isArray(value) ? String(value.length) : String(value)]));
     let response;
     try {
       response = await this.call('POST', clean, {
-        body: new URLSearchParams(params),
-        headers: { 'X-AUTH-TOKEN': await this.key() },
+        body: json ? JSON.stringify(form) : new URLSearchParams(params),
+        headers: { 'X-AUTH-TOKEN': await this.key(), ...(json ? { 'Content-Type': 'application/json' } : {}) },
         accept: 'application/json, text/plain, */*',
       });
     } catch (error) {

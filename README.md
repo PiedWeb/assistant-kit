@@ -13,7 +13,7 @@ copie du code.
 | `@piedweb/assistant-kit/http` | `HttpClient` : `fetch` injectable, jeton fixe ou fonction, nouvelles tentatives avec gigue et `Retry-After`, jamais sur une écriture non idempotente, aucun secret envoyé à une autre origine sur redirection, `exchange()` sans exception sur le statut |
 | `@piedweb/assistant-kit/pushword` | `PushwordClient` (API `pushword/api`), `ContentWorkspace` (miroir local, pull, synchro, création, suppression, statique), hook `PostToolUse` |
 | `@piedweb/assistant-kit/secrets` | trousseau système au format du tronc commun Grand Angle, vault (environnement, systemd, sources du projet, trousseau, défaut), formulaire web local, sondes en lecture seule |
-| `@piedweb/assistant-kit/cadrank` | client Cadrank (SERP, mots-clés liés, crawls mémorisés), lectures des robots par jour et par page (`logSources()`, `logDaily()`), lancement de crawl audité sur autorisation |
+| `@piedweb/assistant-kit/cadrank` | client Cadrank (SERP, mots-clés liés, crawls mémorisés), lectures des robots par jour et par page (`logSources()`, `logDaily()`), création et relance de crawl, liens sortants d’un crawl (`outgoingLinks()`), liens surveillés (`watchLinks()`), écritures auditées sur autorisation |
 | `@piedweb/assistant-kit/cockpit` | `CockpitClient`, `CockpitProjectClient` : découverte Instagram/YouTube, tableaux CRM, compte, clés API, extension, monitoring, collecteurs et accès générique à toutes les routes `/api` |
 | `@piedweb/assistant-kit/mail` | `MailClient` IMAP et SMTP : lecture seule par défaut ; brouillons (création, modification), état lu, envois et réponses sous `allowWrites` |
 | `@piedweb/assistant-kit/audit` | journal JSONL des écritures, sans contenu ni secret |

@@ -47,7 +47,7 @@ function cadrank(routes, options = {}) {
       calls.push({ url, method: init.method, headers: new Headers(init.headers), body: init.body });
       const handler = routes[`${init.method} ${decodeURIComponent(pathname)}`];
       if (!handler) return new Response('not found', { status: 404 });
-      return typeof handler === 'function' ? handler() : handler.clone();
+      return typeof handler === 'function' ? handler({ url }) : handler.clone();
     },
     ...options,
   });
@@ -203,7 +203,7 @@ test('launchCrawl needs allowWrites, posts a form once and audits without the ke
   await assert.rejects(client.launchCrawl('Abc'), /HTTP 409 .*fils d’extraction de Cadrank sont tous occupés/);
   await assert.rejects(client.launchCrawl('Abc'), /HTTP 502/);
   assert.equal(calls.length, 3);
-  await assert.rejects(client.post('crawler', { url: 'x' }), /liste fermée \(WRITABLE\)/);
+  await assert.rejects(client.post('crawler/Abc/delete', { url: 'x' }), /liste fermée \(WRITABLE\)/);
 
   const entries = audit.read();
   assert.deepEqual(entries.map((entry) => [entry.path, entry.status, entry.ok, entry.params]), [
@@ -213,4 +213,53 @@ test('launchCrawl needs allowWrites, posts a form once and audits without the ke
   ]);
   assert.equal(calls[0].headers.get('X-AUTH-TOKEN'), 'cadrank-secret-value');
   assert.ok(!fs.readFileSync(audit.file, 'utf8').includes('cadrank-secret-value'));
+});
+
+test('createCrawl refuses a host already crawled and queues a scheduled crawl otherwise', async () => {
+  const routes = {
+    'GET /_api/projects': () => Response.json([{ id: 'p1', name: 'Sites', crawls: [{ host: 'www.known.test', hashId: 'Old' }] }]),
+    'POST /_api/crawler': () => Response.json({ hashId: 'New', started: true }, { status: 202 }),
+  };
+  await assert.rejects(cadrank(routes).client.createCrawl({ projectId: 'p1', startUrl: 'https://new.test/' }), /lecture seule/);
+
+  const { client, calls } = cadrank(routes, { allowWrites: true });
+  await assert.rejects(client.createCrawl({ projectId: 'p1', startUrl: 'new.test' }), /startUrl en http/);
+  await assert.rejects(client.createCrawl({ projectId: 'p1', startUrl: 'https://known.test/x' }), /déjà crawlé .*Old, projet Sites/);
+  assert.ok(calls.every((call) => !call.body), 'nothing written');
+
+  assert.equal((await client.createCrawl({ projectId: 'p1', startUrl: 'https://new.test/', schedule: '0 1 1,15 * *' })).hashId, 'New');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(calls.at(-1).body)), {
+    projectId: 'p1', startUrl: 'https://new.test/', name: 'new.test', maxItems: '150', maxDepth: '3', onlySameHost: '1', scheduleExpression: '0 1 1,15 * *',
+  });
+});
+
+test('outgoingLinks reads every page and tells an unreadable site from a site without link', async () => {
+  const page = (id, statusCode = 200, externalLinks = 1) => ({ id, url: `https://p.test/${id}`, statusCode, externalLinks });
+  const { client, calls } = cadrank({
+    'GET /api/v1/crawls/Ok/urls': ({ url }) => Response.json(new URL(url).searchParams.get('offset') === '0'
+      ? { items: [page(2), page(1)], hasMore: true } : { items: [page(3, 200, 0), page(4, 404)], hasMore: false }),
+    'GET /api/v1/crawls/Ok/urls/1/outgoing-links': () => Response.json({ items: [], hasMore: false }),
+    'GET /api/v1/crawls/Ok/urls/2/outgoing-links': () => Response.json({ hasMore: false, items: [
+      { url: 'https://site.test/a', anchor: 'Site', internal: false, follow: true, order: 1 }, { url: 'https://p.test/site', internal: true }] }),
+    'GET /api/v1/crawls/Ko/urls': () => Response.json({ items: [page(9, 0, 0)], hasMore: false }),
+  });
+  assert.deepEqual(await client.outgoingLinks('Ok', { contains: 'site' }), { pages: 3, links: [{ from: 'https://p.test/2', to: 'https://site.test/a', anchor: 'Site', follow: true }] });
+  assert.equal(calls.filter((call) => call.url.includes('outgoing-links')).length, 2);
+  assert.deepEqual(await client.outgoingLinks('Ko', { contains: 'site' }), { pages: 0, links: [] });
+  await assert.rejects(client.outgoingLinks('Ok'), /attend un crawlId et contains/);
+});
+
+test('watchLinks appends JSON and journals only the number of links', async () => {
+  const entries = [];
+  const { client, calls } = cadrank({
+    'POST /_api/project/p1/watchedLinks': () => Response.json({ added: 1, updated: 0, skipped: 0, errors: [] }),
+    'GET /_api/project/p1/watchedLinks': () => Response.json({ links: [{ from: 'a', to: 'b', isActive: null }] }),
+  }, { allowWrites: true, audit: (entry) => entries.push(entry) });
+  const links = [{ from: 'https://p.test/', to: 'https://site.test/', note: 'x' }];
+  assert.equal((await client.watchLinks('p1', links)).added, 1);
+  assert.equal(calls[0].headers.get('Content-Type'), 'application/json');
+  assert.deepEqual(JSON.parse(calls[0].body), { links });
+  assert.deepEqual(entries[0].params, { links: '1' });
+  await assert.rejects(client.watchLinks('p1', [{ from: 'https://p.test/' }]), /des liens \{ from, to \}/);
+  assert.equal((await client.watchedLinks('p1')).length, 1);
 });
