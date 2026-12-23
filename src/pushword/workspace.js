@@ -393,14 +393,17 @@ export class ContentWorkspace {
     const now = new Date();
     fs.utimesSync(this.marker, now, now);
     try {
-      if (!this.hasRepository()) {
+      // A new repository starts from all that is on disk.
+      const fresh = !this.hasRepository();
+      if (fresh) {
         this.git(['init', '-q']);
         this.git(['config', 'user.email', 'assistant@localhost']);
         this.git(['config', 'user.name', 'Assistant baseline']);
         this.git(['config', 'commit.gpgsign', 'false']);
       }
       await this.withIndexLock(() => {
-        const excluded = new Set(this.unsyncedEntries().map((entry) => otherHost(entry.path, hosts)).filter(Boolean));
+        const excluded = new Set(fresh ? []
+          : this.unsyncedEntries().map((entry) => otherHost(entry.path, hosts)).filter(Boolean));
         this.git(['add', '-A', '--', '.', ...[...excluded].map((host) => `:(exclude,literal)${host}`)]);
         this.git(['-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '--allow-empty',
           '-m', `snapshot ${now.toISOString()}`]);

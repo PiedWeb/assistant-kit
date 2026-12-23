@@ -783,6 +783,20 @@ test('an unsent edit blocks its own host only, and stays out of the new baseline
   assert.throws(() => workspace.assertNoUnsyncedChanges(), { code: 'UNSYNCED_CHANGES' });
 });
 
+test('the first baseline takes the mirrors already on disk', async (t) => {
+  const archive = await snapshotArchive(t, { 'page.md': page('r1') });
+  const { root, workspace } = workspaceFor(t, {
+    'GET /api/content/snapshot.tar.gz': () => new Response(archive, { status: 200 }),
+  });
+  const older = path.join(root, 'content', 'other.example.com', 'page.md');
+  fs.mkdirSync(path.dirname(older), { recursive: true });
+  fs.writeFileSync(older, page('r0'));
+
+  await workspace.pull();
+
+  assert.deepEqual(workspace.pendingFiles(), []);
+});
+
 test('an unsent file outside every host directory still blocks any pull', async (t) => {
   const archive = await snapshotArchive(t, { 'page.md': page('r1') });
   const { root, workspace } = workspaceFor(t, {
