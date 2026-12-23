@@ -760,3 +760,37 @@ test('PushwordClient is subclass friendly and passes HTTP options through', asyn
   assert.deepEqual(seen, ['Bearer fresh']);
   assert.equal(client.http.attempts, 1);
 });
+
+test('an unsent edit blocks its own host only, and stays out of the new baseline', async (t) => {
+  const archive = await snapshotArchive(t, { 'page.md': page('r1') });
+  const other = 'other.example.com';
+  const { root, workspace } = workspaceFor(t, {
+    'GET /api/content/snapshot.tar.gz': () => new Response(archive, { status: 200 }),
+  }, { hosts: [HOST, other] });
+  await workspace.pull();
+
+  const edited = path.join(root, 'content', HOST, 'page.md');
+  fs.appendFileSync(edited, 'local edit\n');
+  const draft = path.join(root, 'content', HOST, 'draft.md');
+  fs.writeFileSync(draft, 'never sent\n');
+  const local = fs.readFileSync(edited, 'utf8');
+
+  await workspace.pull([other]);
+  await assert.rejects(workspace.pull([other, HOST]), { code: 'UNSYNCED_CHANGES' });
+
+  assert.equal(fs.readFileSync(edited, 'utf8'), local);
+  assert.deepEqual(workspace.pendingFiles(), [draft, edited].sort());
+  assert.throws(() => workspace.assertNoUnsyncedChanges(), { code: 'UNSYNCED_CHANGES' });
+});
+
+test('an unsent file outside every host directory still blocks any pull', async (t) => {
+  const archive = await snapshotArchive(t, { 'page.md': page('r1') });
+  const { root, workspace } = workspaceFor(t, {
+    'GET /api/content/snapshot.tar.gz': () => new Response(archive, { status: 200 }),
+  });
+  await workspace.pull();
+  fs.mkdirSync(path.join(root, 'content', 'data'));
+  fs.writeFileSync(path.join(root, 'content', 'data', 'site.csv'), 'edited\n');
+
+  await assert.rejects(workspace.pull(), { code: 'UNSYNCED_CHANGES' });
+});

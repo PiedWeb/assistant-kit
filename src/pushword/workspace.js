@@ -64,8 +64,10 @@ export class ContentWorkspace {
 
   /**
    * Replace the mirror of `hosts` with fresh production snapshots, atomically.
-   * Refuses with `code: 'UNSYNCED_CHANGES'` while an edit has not reached the
-   * server, and with `code: 'EMPTY_SNAPSHOT'` for a host without any page.
+   * Refuses with `code: 'UNSYNCED_CHANGES'` while an edit of one of these
+   * hosts (or outside any host directory) has not reached the server; unsent
+   * edits of other hosts stay untouched and out of the baseline. Also refuses
+   *  with `code: 'EMPTY_SNAPSHOT'` for a host without any page.
    * `onPulled({ host, directory, hosts, workspace })` runs for each installed
    * host before the baseline commit, so what it writes under `content/` is part
    * of the pulled state; its failure is logged and never undoes the pull.
@@ -75,7 +77,7 @@ export class ContentWorkspace {
       throw new Error('Au moins un hôte Pushword est requis.');
     }
     hosts.forEach(validateHost);
-    this.assertNoUnsyncedChanges();
+    this.assertNoUnsyncedChanges(hosts);
 
     fs.mkdirSync(this.stateRoot, { recursive: true });
     const temporaryRoot = fs.mkdtempSync(path.join(this.stateRoot, 'pull-'));
@@ -95,7 +97,7 @@ export class ContentWorkspace {
       installSnapshot(this.contentRoot, staged, hosts, { rename: this.rename, log: this.log });
       const directories = hosts.map((host) => path.join(this.contentRoot, host));
       await this.notifyPulled(hosts, directories);
-      await this.markPulled();
+      await this.markPulled(hosts);
       return directories;
     } finally {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
@@ -341,15 +343,25 @@ export class ContentWorkspace {
     return results;
   }
 
-  assertNoUnsyncedChanges() {
+  /** Without `hosts`, any unsent edit counts. */
+  assertNoUnsyncedChanges(hosts = null) {
     if (!this.hasRepository()) {
       return;
     }
-    const status = this.git(['status', '--porcelain']).trim();
+    const status = this.unsyncedEntries()
+      .filter((entry) => !otherHost(entry.path, hosts))
+      .map((entry) => `${entry.status} ${entry.path}`)
+      .join('\n');
     if (status) {
       throw Object.assign(new Error('Le miroir contient des modifications non synchronisées. '
         + 'Les synchroniser ou les annuler avant un nouveau pull :\n' + status), { code: 'UNSYNCED_CHANGES' });
     }
+  }
+
+  /** What differs from the baseline: `[{ status, path }]`, relative to `content/`. */
+  unsyncedEntries() {
+    const parts = this.git(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']).split('\0');
+    return parts.filter(Boolean).map((part) => ({ status: part.slice(0, 2), path: part.slice(3) }));
   }
 
   /** Record files as matching production in the private baseline repository. */
@@ -371,7 +383,11 @@ export class ContentWorkspace {
     }
   }
 
-  async markPulled() {
+  /**
+   * Commit the pulled state. Given `hosts`, unsent edits of other hosts stay
+   * out of an existing baseline: they still differ from production.
+   */
+  async markPulled(hosts = null) {
     fs.mkdirSync(path.dirname(this.marker), { recursive: true });
     fs.closeSync(fs.openSync(this.marker, 'w', 0o600));
     const now = new Date();
@@ -384,7 +400,8 @@ export class ContentWorkspace {
         this.git(['config', 'commit.gpgsign', 'false']);
       }
       await this.withIndexLock(() => {
-        this.git(['add', '-A']);
+        const excluded = new Set(this.unsyncedEntries().map((entry) => otherHost(entry.path, hosts)).filter(Boolean));
+        this.git(['add', '-A', '--', '.', ...[...excluded].map((host) => `:(exclude,literal)${host}`)]);
         this.git(['-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '--allow-empty',
           '-m', `snapshot ${now.toISOString()}`]);
       });
@@ -440,6 +457,16 @@ export class ContentWorkspace {
     this.log(`${symbol} ${result.message}`);
     return result;
   }
+}
+
+// The host directory holding `relative`, when it is not one of `hosts`. A host
+// name has a dot and no leading one: `data/` and `.rules/` belong to every pull.
+function otherHost(relative, hosts) {
+  const [top, ...rest] = relative.split('/');
+  if (!hosts || !rest.length || !top.includes('.') || top.startsWith('.') || hosts.includes(top)) {
+    return null;
+  }
+  return top;
 }
 
 function allowedEntry(entryPath, entry) {
