@@ -483,6 +483,20 @@ test('an SMTP failure is redacted, audited and never archived', async () => {
   assert.deepEqual(audit.map((entry) => entry.outcome), ['failed']);
 });
 
+test('replies collapse repeated prefixes without changing the rest of the subject', async () => {
+  for (const subject of ['Re: Re\u00a0:Re: RE :Ré\u202f:', 'AW: re:', 'Re:Re:']) {
+    const envelope = { ...ORIGINAL.envelope, subject: subject + ' Projet Re: suite' };
+    const { client, smtp, imap } = setup({ allowWrites: true, imap: { inbox: [{ ...ORIGINAL, envelope }] } });
+    const input = { to: ['alice@example.com'], text: 'Oui' };
+    await client.replyDraft('', 'INBOX', 8, input);
+    const saved = await simpleParser(imap.appended[0].raw);
+    assert.equal(saved.subject, 'Re: Projet Re: suite');
+    assert.equal(saved.inReplyTo, envelope.messageId);
+    await client.reply('', 'INBOX', 8, input);
+    assert.equal(smtp.sent[0].subject, saved.subject);
+  }
+});
+
 test('a reply keeps the thread and quotes the original in French, below signature and mark', async () => {
   const mark = { text: '✦', html: '<p class="mark">✦</p>' };
   const { client, smtp, imap } = setup({

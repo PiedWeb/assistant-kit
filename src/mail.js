@@ -400,7 +400,10 @@ export function quotableHtml(value, Parser, inlineImage = () => '') {
 
 function replySubject(value) {
   const subject = String(value || '(sans objet)').trim() || '(sans objet)';
-  return /^(?:re|r[eé]|aw)\s*:/i.test(subject) ? subject : `Re: ${subject}`;
+  const prefixes = subject.match(/^(?:(?:r[eé]|aw)\s*:\s*)+/i)?.[0];
+  if (!prefixes) return `Re: ${subject}`;
+  if (prefixes.indexOf(':') === prefixes.lastIndexOf(':')) return subject;
+  return `Re: ${subject.slice(prefixes.length) || '(sans objet)'}`;
 }
 
 /**
