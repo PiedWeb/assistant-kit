@@ -701,11 +701,22 @@ function secretForms(account) {
   ];
 }
 
+/**
+ * imapflow reports every refused command as a bare "Command failed": add the
+ * verb and the server's answer. Never the arguments, which hold folder names,
+ * search terms or credentials.
+ */
+function refusedCommand(error) {
+  if (!['NO', 'BAD'].includes(error.responseStatus)) return '';
+  const [, verb] = /^\S+ ((?:UID )?[A-Z]+)(?= |$)/i.exec(String(error.executedCommand || '')) ?? [];
+  return ` (${[verb, error.responseStatus, error.responseText].filter(Boolean).join(' ')})`;
+}
+
 /** Error message without any account password (plain or base64), on one line. */
 export function redactError(error, accounts = []) {
   const forms = accounts.flatMap(secretForms);
   const mask = (text) => forms.reduce((result, value) => result.split(value).join(MASK), text);
-  const source = error && typeof error === 'object' ? error.message : error;
+  const source = error && typeof error === 'object' ? `${error.message || ''}${refusedCommand(error)}` : error;
   return mask(mask(String(source || 'Échec SMTP/IMAP.')).replace(/\s+/g, ' ').trim()).slice(0, 500);
 }
 

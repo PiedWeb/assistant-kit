@@ -1040,6 +1040,23 @@ test('allowedDomains restricts the accounts this project may use', async () => {
   assert.equal((await setup({ configuration: shared }).client.accounts()).length, 2);
 });
 
+test('a refused IMAP command reports the server answer without its arguments', async () => {
+  const [stored] = parseAccountConfig(configuration());
+  const refused = (details) => redactError(Object.assign(new Error('Command failed'), details), [stored]);
+  assert.equal(refused({ responseStatus: 'NO', responseText: `Busy, retry ${PASSWORD}`, executedCommand: 'A7 UID FETCH 1:* (ENVELOPE)' }),
+    'Command failed (UID FETCH NO Busy, retry «valeur masquée»)');
+  assert.equal(refused({ responseStatus: 'BAD', executedCommand: 'A8 SELECT "Dossier privé"' }), 'Command failed (SELECT BAD)');
+  assert.equal(refused({ responseStatus: 'NO' }), 'Command failed (NO)');
+  assert.equal(refused({}), 'Command failed');
+
+  const { client } = setup({ imap: { overrides: {
+    async connect() {
+      throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', responseText: 'Server unavailable', executedCommand: 'A1 LOGIN "agent" "x"' });
+    },
+  } } });
+  await assert.rejects(client.folders(), { message: 'Command failed (LOGIN NO Server unavailable)' });
+});
+
 test('errors never carry the password, even base64 encoded', async () => {
   const [stored] = parseAccountConfig(configuration());
   const plainAuth = Buffer.from(`\0agent@example.com\0${PASSWORD}`).toString('base64');
