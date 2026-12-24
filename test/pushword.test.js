@@ -245,6 +245,20 @@ test('an empty snapshot keeps the previous mirror', async (t) => {
   assert.equal(fs.readFileSync(path.join(root, 'content', HOST, 'page.md'), 'utf8'), page('r1'));
 });
 
+test('a truncated snapshot keeps the previous mirror', async (t) => {
+  const good = await snapshotArchive(t, { 'page.md': page('r1') });
+  const next = await snapshotArchive(t, { 'page.md': page('r2') });
+  const archives = [good, next.subarray(0, next.length >> 1)];
+  const { root, workspace } = workspaceFor(t, {
+    'GET /api/content/snapshot.tar.gz': () => new Response(archives.shift(), { status: 200 }),
+  });
+
+  await workspace.pull();
+  await assert.rejects(workspace.pull());
+
+  assert.equal(fs.readFileSync(path.join(root, 'content', HOST, 'page.md'), 'utf8'), page('r1'));
+});
+
 test('sync sends If-Match, writes the canonical text back and publishes the page', async (t) => {
   const { root, workspace, server } = workspaceFor(t, {
     'PUT /api/content/page/example.com/blog/post': ({ body }) => new Response(body.replace('r1', 'r2'), {

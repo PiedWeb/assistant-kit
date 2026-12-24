@@ -1099,6 +1099,11 @@ test('htmlToPlainText keeps line breaks, lists and entities', () => {
   assert.equal(htmlToPlainText('<p>Un&nbsp;&amp;&#233;</p><ul><li>a</li><li>b</li></ul>Fin<br>ici'), 'Un &é\n- a\n- b\nFin\nici');
 });
 
+test('a quoted message drops the fallbacks a browser never shows', async () => {
+  const { Parser } = await import('htmlparser2');
+  assert.equal(quotableHtml('<p>a<noembed><b>x</b></noembed><noframes><b>y</b></noframes>b</p>', Parser), '<p>ab</p>');
+});
+
 test('a quoted message keeps the original layout, rebuilt from an allow-list', async () => {
   const { Parser } = await import('htmlparser2');
   const quoted = quotableHtml(

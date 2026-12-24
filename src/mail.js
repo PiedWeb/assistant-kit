@@ -275,7 +275,7 @@ const QUOTE_TAGS = new Set([
   'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul',
 ]);
 const QUOTE_DROPPED = new Set([
-  'audio', 'canvas', 'embed', 'head', 'iframe', 'input', 'map', 'math', 'noscript', 'object',
+  'audio', 'canvas', 'embed', 'head', 'iframe', 'input', 'map', 'math', 'noembed', 'noframes', 'noscript', 'object',
   'picture', 'script', 'select', 'style', 'svg', 'template', 'textarea', 'title', 'video',
 ]);
 const QUOTE_VOID = new Set(['br', 'hr']);
