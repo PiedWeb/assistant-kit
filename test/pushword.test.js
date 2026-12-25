@@ -60,6 +60,11 @@ function workspaceFor(t, routes, options = {}) {
   return { root, workspace, server, logs };
 }
 
+/** JSON answer whose ETag Caddy altered while compressing it. */
+function compressed(payload) {
+  return Response.json(payload, { headers: { ETag: `${payload.revision}-br"` } });
+}
+
 function page(revision, body = 'Body') {
   return `---\nh1: Title\nrevision: ${revision} # read only\n---\n\n${body}\n`;
 }
@@ -348,6 +353,7 @@ test('create posts the raw file, keeps the canonical text and queues a host gene
 
 test('delete requires a redirection target and removes the local copy', async (t) => {
   const { root, workspace, server } = workspaceFor(t, {
+    'GET /api/page/example.com/old': () => compressed({ revision: 'r1' }),
     'DELETE /api/page/example.com/old': () => new Response(null, { status: 204 }),
     'POST /api/static/example.com': () => Response.json({ status: 'queued' }, { status: 202 }),
   });
@@ -359,7 +365,53 @@ test('delete requires a redirection target and removes the local copy', async (t
   await workspace.delete(HOST, 'old', { redirectTo: '/new' });
 
   assert.equal(fs.existsSync(file), false);
-  assert.deepEqual(JSON.parse(server.requests[0].body), { redirectTo: '/new', code: 301 });
+  const deletion = server.requests.find((request) => request.method === 'DELETE');
+  assert.equal(deletion.headers.get('If-Match'), 'r1');
+  assert.deepEqual(JSON.parse(deletion.body), { redirectTo: '/new', code: 301 });
+});
+
+test('a refused deletion is sent once and keeps the local copy', async (t) => {
+  for (const status of [409, 503]) {
+    const { root, workspace, server } = workspaceFor(t, {
+      'GET /api/page/example.com/old': () => compressed({ revision: 'r1' }),
+      'DELETE /api/page/example.com/old': () => Response.json({ error: 'refused' }, { status }),
+    });
+    const file = path.join(root, 'content', HOST, 'old.md');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, page('r1'));
+
+    await assert.rejects(workspace.delete(HOST, 'old', { redirectTo: '/new' }), { status });
+
+    assert.equal(fs.existsSync(file), true);
+    assert.deepEqual(server.requests.map(({ method }) => method), ['GET', 'DELETE']);
+  }
+});
+
+test('redirections are updated and deleted at the revision the server just gave', async (t) => {
+  const { workspace: { client }, server } = workspaceFor(t, {
+    'GET /api/redirection/example.com/blog/old': () => compressed({ redirectTo: '/a', code: 301, revision: 'r1' }),
+    'PUT /api/redirection/example.com/blog/old': ({ body }) => Response.json({ ...JSON.parse(body), revision: 'r2' }),
+    'DELETE /api/redirection/example.com/blog/old': () => new Response(null, { status: 204 }),
+  });
+
+  assert.deepEqual(
+    await client.updateRedirection(HOST, 'blog/old', { redirectTo: '/b', code: 302 }),
+    { redirectTo: '/b', code: 302, revision: 'r2' },
+  );
+  await client.deleteRedirection(HOST, 'blog/old');
+
+  assert.deepEqual(server.requests.map(({ method, headers }) => [method, headers.get('If-Match')]), [
+    ['GET', null], ['PUT', 'r1'], ['GET', null], ['DELETE', 'r1'],
+  ]);
+});
+
+test('nothing is written when the server gives no revision', async (t) => {
+  const { workspace: { client }, server } = workspaceFor(t, {
+    'GET /api/redirection/example.com/old': () => Response.json({ redirectTo: '/a', code: 301 }),
+  });
+
+  await assert.rejects(client.deleteRedirection(HOST, 'old'), /aucune révision/);
+  assert.deepEqual(server.requests.map(({ method }) => method), ['GET']);
 });
 
 test('hook payloads: Claude file tools and Codex apply_patch', () => {

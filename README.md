@@ -64,7 +64,7 @@ await workspace.pull();                         // content/{host}/*.md, chaque p
 await workspace.sync([file], { anyHost: true }); // PUT + If-Match, texte canonique réécrit, page régénérée
 await workspace.syncAll();                      // pages en attente des hôtes du projet
 await workspace.create(newFile);                // POST d'une page sans revision
-await workspace.delete('example.com', 'old', { redirectTo: '/new' });
+await workspace.delete('example.com', 'old', { redirectTo: '/new' }); // lit la revision, puis DELETE + If-Match
 process.exitCode = await runSyncHook(workspace, stdinPayload); // hook Claude Code ou Codex
 ```
 

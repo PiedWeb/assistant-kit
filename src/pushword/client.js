@@ -162,10 +162,25 @@ export class PushwordClient {
     if (!redirectTo) {
       throw new Error('Une suppression de page exige une cible de redirection.');
     }
-    await this.http.request('DELETE', pagePath('/api/page', host, slug), {
+    await this.writeWithRevision('DELETE', pagePath('/api/page', host, slug), {
       body: { redirectTo, code },
       expectedStatus: [204],
+      idempotent: false,
     });
+  }
+
+  /**
+   * Read the resource, then write it at that revision: the server refuses the
+   * write (409) when someone changed the resource in between.
+   */
+  async writeWithRevision(method, urlPath, options) {
+    const { payload } = await this.http.request('GET', urlPath);
+    // Not the ETag: Caddy appends the encoding to it when it compresses the response.
+    const revision = payload?.revision;
+    if (typeof revision !== 'string' || !revision) {
+      throw new Error(`L’API Pushword n’a fourni aucune révision pour ${urlPath}.`);
+    }
+    return this.http.request(method, urlPath, { ...options, headers: { 'If-Match': revision } });
   }
 
   // Pages (raw flat files)
@@ -347,13 +362,16 @@ export class PushwordClient {
   }
 
   async updateRedirection(host, slug, { redirectTo, code = 301 }) {
-    return (await this.http.request('PUT', pagePath('/api/redirection', host, slug), {
+    return (await this.writeWithRevision('PUT', pagePath('/api/redirection', host, slug), {
       body: { redirectTo, code },
     })).payload;
   }
 
   async deleteRedirection(host, slug) {
-    await this.http.request('DELETE', pagePath('/api/redirection', host, slug), { expectedStatus: [204] });
+    await this.writeWithRevision('DELETE', pagePath('/api/redirection', host, slug), {
+      expectedStatus: [204],
+      idempotent: false,
+    });
   }
 }
 
